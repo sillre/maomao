@@ -61,7 +61,25 @@
 ```bash
 curl -s https://raw.githubusercontent.com/sillre/maomao/main/install_maomao.sh | bash
 ```
-(💡 运行后，您可以选择填入自己的 TMDB Key 开启每日自动抓取，或直接回车使用内置离线片库)
+(💡 运行后，您可以选择填入自己的 TMDB Key 开启每日自动抓取，或直接回车使用内置离线片库；若填写了 TMDB Key 且无法直连官方接口，还可按提示填写可选的 TMDB 反代地址)
+
+#### 环境变量说明（可选）
+在 `docker-compose.yml` 的 `environment` 中支持以下变量：
+
+| 变量名 | 是否必填 | 说明 |
+|---|---|---|
+| `TZ` | 推荐 | 时区，默认 `Asia/Shanghai` |
+| `TMDB_KEY` | 可选 | TMDB API Key；留空则使用内置离线片库 (`tmdb_massive_lib_v7.json`) |
+| `TMDB_BASE_URL` | 可选 | 自定义 TMDB API 反代地址（也兼容别名 `TMDB_PROXY`），例如 `https://your-tmdb-proxy.example.com` 或 `https://your-tmdb-proxy.example.com/3`（程序会自动去除末尾 `/` 并补全 `/3`）；留空则默认使用官方接口 `api.tmdb.org/3` 与 `api.themoviedb.org/3` |
+
+示例：
+```yaml
+    environment:
+      - TZ=Asia/Shanghai
+      - TMDB_KEY=你的TMDB_API_Key
+      - TMDB_BASE_URL=https://your-tmdb-proxy.example.com
+```
+> 提示：项目本身**不内置公共反代域名**，如需反代请自行部署（如 Cloudflare Workers / Nginx 反向代理 `api.themoviedb.org`）。修改 `docker-compose.yml` 后执行 `docker compose up -d`（旧版环境用 `docker-compose up -d`）生效。
 ### 3. 配置播放器
 
 安装完成后，打开您的手机或电视播放器（网易爆米花、VidHub、Infuse、SenPlayer 等一切支持 WebDAV 的播放器）：

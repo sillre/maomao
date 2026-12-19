@@ -150,8 +150,18 @@ WEB_CONSOLE_HTML = """
 # ==========================================
 # 🔑 模块二：全局配置与核心弹药库
 # ==========================================
-TMDB_KEY = os.environ.get("TMDB_KEY", "")
-TMDB_DOMAINS = ["https://api.tmdb.org/3", "https://api.themoviedb.org/3"]
+TMDB_KEY = os.environ.get("TMDB_KEY", "").strip()
+_RAW_TMDB_PROXY = (os.environ.get("TMDB_BASE_URL") or os.environ.get("TMDB_PROXY") or "").strip()
+
+def _build_tmdb_domains(raw_proxy=""):
+    proxy = (raw_proxy or "").strip().rstrip("/")
+    if not proxy:
+        return ["https://api.tmdb.org/3", "https://api.themoviedb.org/3"]
+    if not proxy.endswith("/3"):
+        proxy = f"{proxy}/3"
+    return [proxy]
+
+TMDB_DOMAINS = _build_tmdb_domains(_RAW_TMDB_PROXY)
 
 # 满血 25 大并发采集源
 MASTER_SOURCES = {
@@ -758,7 +768,7 @@ def build_or_update_library(is_daily_update=False):
     today_str = datetime.today().strftime('%Y-%m-%d')
     pages_to_fetch = 5 if is_daily_update else 500
 
-    print(f"\n[*] 🚧 TMDB 扫库引擎启动 (获取 {pages_to_fetch} 页数据)...", flush=True)
+    print(f"\n[*] 🚧 TMDB 扫库引擎启动 (获取 {pages_to_fetch} 页数据，接口: {', '.join(TMDB_DOMAINS)})...", flush=True)
     scrape_tasks = {
         "电影": [("/discover/movie", {"sort_by": "popularity.desc", "primary_release_date.lte": today_str, "vote_count.gte": 10}, pages_to_fetch)],
         "电视剧": [("/discover/tv", {"sort_by": "popularity.desc", "first_air_date.lte": today_str, "vote_count.gte": 10}, pages_to_fetch)]

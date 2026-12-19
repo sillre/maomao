@@ -8,19 +8,35 @@ echo "======================================================="
 echo " 🚀 开始安装 Maomao WebDAV 影视聚合引擎 V1.0.4"
 echo "======================================================="
 
-# 1. 环境自检
-if ! command -v docker &> /dev/null || ! command -v docker-compose &> /dev/null; then
-    echo "❌ 严重错误：未检测到 docker 或 docker-compose！"
+# 1. 环境自检（同时兼容 Docker Compose v2 插件与旧版 docker-compose）
+if ! command -v docker &> /dev/null; then
+    echo "❌ 严重错误：未检测到 docker！"
     echo "💡 请先在您的系统中安装 Docker 环境后再运行本脚本。"
     exit 1
 fi
 
-# 2. 交互式配置 TMDB KEY
+if docker compose version &> /dev/null; then
+    COMPOSE_CMD="docker compose"
+elif command -v docker-compose &> /dev/null; then
+    COMPOSE_CMD="docker-compose"
+else
+    echo "❌ 严重错误：未检测到 docker compose 或 docker-compose！"
+    echo "💡 请先安装 Docker Compose 插件或旧版 docker-compose 后再运行本脚本。"
+    exit 1
+fi
+
+# 2. 交互式配置 TMDB KEY（可选）与 TMDB 反代地址（可选）
 echo -e "\n-------------------------------------------------------"
 echo "🌟 【可选配置】: TMDB API Key"
 echo "如果您拥有 TMDB API Key，系统每天会自动为您抓取全网最新上映的影视数据。"
 echo "如果您没有，请直接按回车跳过，系统将完美使用自带的「纯净万部离线片库」！"
 read -p "👉 请输入您的 TMDB API Key (按回车跳过): " USER_TMDB_KEY
+
+USER_TMDB_BASE_URL=""
+if [ -n "$USER_TMDB_KEY" ]; then
+    echo "💡 若直连 TMDB 官方接口超时，可填写您的反代地址（如 https://your-tmdb-proxy.example.com 或 .../3）。"
+    read -p "👉 请输入 TMDB API 反代地址 (可选，按回车使用官方接口): " USER_TMDB_BASE_URL
+fi
 echo "-------------------------------------------------------"
 
 # 3. 创建工作目录
@@ -44,11 +60,15 @@ fi
 # 4. 动态生成 Docker 配置文件
 echo "[*] 正在为您动态生成 Docker 配置文件..."
 
-# 巧妙处理空字符串的情况
-ENV_TMDB=""
+# 巧妙处理空字符串的情况，按需注入环境变量
+ENV_BLOCK="      - TZ=Asia/Shanghai"
 if [ -n "$USER_TMDB_KEY" ]; then
-    ENV_TMDB="- TMDB_KEY=${USER_TMDB_KEY}"
+    ENV_BLOCK="${ENV_BLOCK}"$'\n'"      - TMDB_KEY=${USER_TMDB_KEY}"
     echo "✅ 已注入 TMDB API Key，【每日自动进化模式】已就绪！"
+    if [ -n "$USER_TMDB_BASE_URL" ]; then
+        ENV_BLOCK="${ENV_BLOCK}"$'\n'"      - TMDB_BASE_URL=${USER_TMDB_BASE_URL}"
+        echo "✅ 已注入自定义 TMDB 反代地址: ${USER_TMDB_BASE_URL}"
+    fi
 else
     echo "✅ 未检测到 Key，【内置万部离线片库模式】已启用，开箱即用！"
 fi
@@ -66,8 +86,7 @@ services:
     ports:
       - "8787:8080"
     environment:
-      - TZ=Asia/Shanghai
-      ${ENV_TMDB}
+${ENV_BLOCK}
     command: >
       bash -c "pip install -q flask requests urllib3 && python app.py"
     restart: unless-stopped
@@ -75,8 +94,8 @@ EOF
 
 # 5. 启动容器
 echo -e "\n[*] 正在拉取 Python 环境并启动 Docker 容器 (可能需要 1-2 分钟)..."
-docker-compose down 2>/dev/null
-docker-compose up -d
+$COMPOSE_CMD down 2>/dev/null || true
+$COMPOSE_CMD up -d
 
 if [ $? -eq 0 ]; then
     echo "======================================================="
@@ -87,4 +106,5 @@ if [ $? -eq 0 ]; then
     echo "======================================================="
 else
     echo "❌ 启动失败！通常是因为 Docker 镜像拉取超时，请检查网络。"
+    exit 1
 fi
