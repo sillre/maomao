@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![Docker](https://img.shields.io/badge/Docker-Supported-blue.svg)](https://www.docker.com/)
-[![Release](https://img.shields.io/badge/Release-V1.0.4_稳定版-orange.svg)]()
+[![Release](https://img.shields.io/badge/Release-V1.0.5_稳定版-orange.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
 专为 **Apple TV / VidHub / Infuse / 网易爆米花** 打造的终极万部级私人影院解决方案。
@@ -20,7 +20,7 @@
 
 *注：由于源站限制，目前主打 1080P 高清秒播，暂非全量 4K 片源。*
 
-## ✨ V1.0.4 核心特性（完整变更见 [CHANGELOG.md](./CHANGELOG.md)）
+## ✨ V1.0.5 核心特性（完整变更见 [CHANGELOG.md](./CHANGELOG.md)）
 
 * 🖥️ **内置 Web 实时监控控制台 (`/console`)**
     浏览器访问 `http://您的设备IP:8787/console` 即可实时查看搜片、测速与播放透传日志（最近 800 条）。
@@ -63,6 +63,13 @@ curl -s https://raw.githubusercontent.com/sillre/maomao/main/install_maomao.sh |
 ```
 (💡 运行后，您可以选择填入自己的 TMDB Key 开启每日自动抓取，或直接回车使用内置离线片库；若填写了 TMDB Key 且无法直连官方接口，还可按提示填写可选的 TMDB 反代地址)
 
+#### 片库更新机制（TMDB 主 + 免翻墙自动兜底）
+为了解决国内网络无法直连 TMDB 官方接口的问题，程序内置了三级片库更新策略：
+
+1. **主渠道 — TMDB**：若配置了 `TMDB_KEY` 且能访问官方接口（或你自备的反代），优先使用 TMDB 扫库；首页连不上时立即中止并切换兜底。
+2. **辅渠道 A — 镜像同步片库**：未配置 `TMDB_KEY` 或 TMDB 获取失败时，自动依次通过 `cdn.jsdelivr.net`、`gh-proxy.com`、`raw.githubusercontent.com` 同步最新预置片库（失败保留本地数据）。
+3. **辅渠道 B — 豆瓣热榜（入库前可播校验） / 采集站**：自动抓取豆瓣热门/最新电影与热门剧集，**写入片库前并发校验是否能精准搜到真实 `.m3u8` 播放地址**（搜不到则不进海报墙）；豆瓣不可用时再自动回退至活跃采集站近 7 天严格过滤后的新片/新剧。
+
 #### 环境变量说明（可选）
 在 `docker-compose.yml` 的 `environment` 中支持以下变量：
 
@@ -70,7 +77,7 @@ curl -s https://raw.githubusercontent.com/sillre/maomao/main/install_maomao.sh |
 |---|---|---|
 | `TZ` | 推荐 | 时区，默认 `Asia/Shanghai` |
 | `TMDB_KEY` | 可选 | TMDB API Key；留空则使用内置离线片库 (`tmdb_massive_lib_v7.json`) |
-| `TMDB_BASE_URL` | 可选 | 自定义 TMDB API 反代地址（也兼容别名 `TMDB_PROXY`），例如 `https://your-tmdb-proxy.example.com` 或 `https://your-tmdb-proxy.example.com/3`（程序会自动去除末尾 `/` 并补全 `/3`）；留空则默认使用官方接口 `api.tmdb.org/3` 与 `api.themoviedb.org/3` |
+| `TMDB_BASE_URL` | 可选 | **已内置 TMDB 反代变量入口**（也兼容别名 `TMDB_PROXY`），例如 `https://your-tmdb-proxy.example.com` 或 `https://your-tmdb-proxy.example.com/3`（自动去末尾 `/` 并补全 `/3`）。**需要你自备反代服务器地址**；留空则默认使用官方接口，若无法获取 TMDB 内容会自动切换豆瓣热榜等兜底更新 |
 
 示例：
 ```yaml

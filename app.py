@@ -1,5 +1,5 @@
 # ==============================================================================
-# 项目: Maomao WebDAV 影视引擎 V1.0.4
+# 项目: Maomao WebDAV 影视引擎 V1.0.5
 # ==============================================================================
 # 【核心更新日志】
 # 1. 🚀 预加载回归：彻底废除“点击播放才搜索”的愚蠢逻辑。现在只要您点进【海报墙文件夹】，
@@ -187,8 +187,13 @@ MASTER_SOURCES = {
     "新浪": "https://api.xinlangapi.com/xinlangapi.php/provide/vod/",
 }
 TVBOX_CONFIG_HUBS = [
-    "https://ghproxy.net/https://raw.githubusercontent.com/gaotianliuyun/gao/master/js.json",
+    "https://gh-proxy.com/https://raw.githubusercontent.com/gaotianliuyun/gao/master/js.json",
     "https://tvbox.cydian.com"
+]
+REMOTE_LIB_MIRRORS = [
+    "https://cdn.jsdelivr.net/gh/sillre/maomao@main/tmdb_massive_lib_v7.json",
+    "https://gh-proxy.com/https://raw.githubusercontent.com/sillre/maomao/main/tmdb_massive_lib_v7.json",
+    "https://raw.githubusercontent.com/sillre/maomao/main/tmdb_massive_lib_v7.json",
 ]
 
 ACTIVE_SOURCES = {}
@@ -759,10 +764,232 @@ def fetch_tmdb_page_safe(endpoint, params, max_retries=3):
         time.sleep(0.5)
     return []
 
-def build_or_update_library(is_daily_update=False):
+def _sanitize_title(title):
+    safe_title = re.sub(r'[\\/*?:"<>|]', "", str(title or "")).strip()
+    if not safe_title or not re.search(r'[\u4e00-\u9fa5]', safe_title):
+        return ""
+    return safe_title
+
+def _flatten_movies(cache_obj):
+    out = []
+    for chunk in (cache_obj.get("电影") or {}).values():
+        if isinstance(chunk, list):
+            out.extend(chunk)
+    return out
+
+def _chunk_movies(movies):
+    new_movie_cache = {}
+    for i in range(0, len(movies), 500):
+        chunk = movies[i:i+500]
+        new_movie_cache[f"[{i+1:04d}-{i+len(chunk):04d}]"] = chunk
+    return new_movie_cache
+
+def _merge_and_save_library(new_movies, new_tvs, is_daily_update=True, source_label="TMDB"):
     global TMDB_CACHE
+    if not new_movies and not new_tvs:
+        return 0
+
+    if is_daily_update:
+        old_tvs = TMDB_CACHE.get("电视剧", [])
+        old_movies = _flatten_movies(TMDB_CACHE)
+        old_tv_set, old_movie_set = set(old_tvs), set(old_movies)
+        added_tvs = [x for x in new_tvs if x not in old_tv_set]
+        added_movies = [x for x in new_movies if x not in old_movie_set]
+        merged_tvs = (new_tvs + [x for x in old_tvs if x not in new_tvs])[:10000]
+        merged_movies = (new_movies + [x for x in old_movies if x not in new_movies])[:10000]
+        TMDB_CACHE["电视剧"] = merged_tvs
+        TMDB_CACHE["电影"] = _chunk_movies(merged_movies)
+        added_count = len(added_movies) + len(added_tvs)
+    else:
+        TMDB_CACHE["电视剧"] = new_tvs[:10000]
+        TMDB_CACHE["电影"] = _chunk_movies(new_movies[:10000])
+        added_count = len(new_movies) + len(new_tvs)
+
+    try:
+        with open(MASSIVE_LIB_FILE, 'w', encoding='utf-8') as f:
+            json.dump(TMDB_CACHE, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+    print(f"[*] ✅ [{source_label}] 片库固化完成！新增 {added_count} 部（电影 {len(new_movies)} / 剧集 {len(new_tvs)} 本轮获取）", flush=True)
+    return added_count
+
+def sync_remote_library_from_mirrors():
+    """辅方案 A：从 GitHub / CDN 镜像同步预构建片库 JSON"""
+    headers = {"User-Agent": get_random_ua()}
+    for url in REMOTE_LIB_MIRRORS:
+        try:
+            r = requests.get(url, headers=headers, timeout=8, verify=False)
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            if not isinstance(data.get("电影"), dict) or not data["电影"] or not isinstance(data.get("电视剧"), list) or not data["电视剧"]:
+                continue
+            remote_movies = _flatten_movies(data)
+            remote_tvs = data["电视剧"]
+            old_movies = set(_flatten_movies(TMDB_CACHE))
+            old_tvs = set(TMDB_CACHE.get("电视剧", []))
+            if not old_movies and not old_tvs:
+                _merge_and_save_library(remote_movies, remote_tvs, is_daily_update=False, source_label="镜像片库")
+                return True
+            diff_m = [x for x in remote_movies if x not in old_movies]
+            diff_t = [x for x in remote_tvs if x not in old_tvs]
+            if diff_m or diff_t:
+                _merge_and_save_library(diff_m, diff_t, is_daily_update=True, source_label="镜像片库")
+            else:
+                print(f"[*] ℹ️ [镜像片库] 已是最新，无需更新 ({url.split('/')[2]})", flush=True)
+            return True
+        except Exception:
+            continue
+    print("[*] ⚠️ [镜像片库] 所有镜像均不可达，继续使用本地片库并尝试直连兜底。", flush=True)
+    return False
+
+def _is_title_playable(title, is_movie=True, source_urls=None):
+    target_norm = _norm_title(title)
+    if not target_norm:
+        return False
+    urls = source_urls or list((ACTIVE_SOURCES or MASTER_SOURCES).values())[:6]
+    headers = {"User-Agent": get_random_ua()}
+    for api_url in urls:
+        try:
+            r = requests.get(api_url, params={"ac": "detail", "wd": title}, headers=headers, timeout=4, verify=False)
+            if r.status_code != 200:
+                continue
+            for vod in (r.json().get("list") or []):
+                vn = _norm_title(vod.get("vod_name", ""))
+                matched = (vn == target_norm)
+                if not matched and not is_movie and vn.startswith(target_norm):
+                    matched = bool(re.fullmatch(r"(第?[0-9一二三四五六七八九十]+季|s\d+)", vn[len(target_norm):]))
+                if not matched:
+                    continue
+                play_url = str(vod.get("vod_play_url") or "")
+                if any(".m3u8" in p.lower() for p in re.split(r"[#$]", play_url)):
+                    return True
+        except Exception:
+            continue
+    return False
+
+def filter_playable_titles(titles, is_movie=True, existing_set=None):
+    """仅对新抓到的片名做并发 .m3u8 存在性校验，搜不到的不进海报墙"""
+    existing = existing_set or set()
+    to_check = [t for t in titles if t not in existing]
+    if not to_check:
+        return []
+    sample_urls = list((ACTIVE_SOURCES or MASTER_SOURCES).values())[:6]
+    playable = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(lambda t: (t, _is_title_playable(t, is_movie=is_movie, source_urls=sample_urls)), to_check))
+    for title, ok in results:
+        if ok:
+            playable.append(title)
+    print(f"[*] 🔎 可播校验 ({'电影' if is_movie else '剧集'}): {len(playable)}/{len(to_check)} 部新片可搜到 m3u8 直链", flush=True)
+    return playable
+
+def fetch_douban_hot_titles(limit=30):
+    """辅方案 B1：国内直连豆瓣公开热榜（热门/最新电影、热门剧集）"""
+    headers = {"User-Agent": get_random_ua(), "Referer": "https://movie.douban.com/"}
+    tasks = [
+        ("movie", "热门", "recommend"),
+        ("movie", "最新", "time"),
+        ("tv", "热门", "recommend"),
+    ]
+    movies, tvs = [], []
+    seen_m, seen_t = set(), set()
+    for kind, tag, sort_by in tasks:
+        try:
+            r = requests.get(
+                "https://movie.douban.com/j/search_subjects",
+                params={"type": kind, "tag": tag, "sort": sort_by, "page_limit": limit, "page_start": 0},
+                headers=headers, timeout=8
+            )
+            if r.status_code != 200:
+                continue
+            for item in (r.json().get("subjects") or []):
+                safe_title = _sanitize_title(item.get("title"))
+                if not safe_title:
+                    continue
+                if kind == "movie" and safe_title not in seen_m:
+                    seen_m.add(safe_title)
+                    movies.append(safe_title)
+                elif kind == "tv" and safe_title not in seen_t:
+                    seen_t.add(safe_title)
+                    tvs.append(safe_title)
+        except Exception:
+            continue
+    return movies, tvs
+
+def fetch_cms_recent_titles(max_per_cat=40):
+    """辅方案 B2：豆瓣不可用时，从活跃采集站严格过滤近 7 天含 m3u8 的新片/新剧"""
+    bad_cats = ("短剧", "解说", "体育", "足球", "篮球", "赛事", "综艺", "福利", "伦理", "写真",
+                "预告", "资讯", "记录", "纪录", "动漫", "动画", "歌舞", "晚会", "戏曲", "演唱会")
+    bad_remarks = ("TC", "CAM", "TS", "预告", "抢先", "枪版")
+    movie_cats = ("电影", "动作片", "喜剧片", "爱情片", "科幻片", "恐怖片", "剧情片",
+                  "战争片", "悬疑片", "惊悚片", "犯罪片", "奇幻片", "冒险片")
+    headers = {"User-Agent": get_random_ua()}
+    movies, tvs = [], []
+    seen_m, seen_t = set(), set()
+    for api_url in list((ACTIVE_SOURCES or MASTER_SOURCES).values())[:4]:
+        for pg in (1, 2):
+            try:
+                r = requests.get(api_url, params={"ac": "videolist", "h": 168, "pg": pg}, headers=headers, timeout=6, verify=False)
+                if r.status_code != 200:
+                    continue
+                for vod in (r.json().get("list") or []):
+                    safe_title = _sanitize_title(vod.get("vod_name"))
+                    if not safe_title:
+                        continue
+                    tn = str(vod.get("type_name") or "")
+                    rem = str(vod.get("vod_remarks") or "").upper()
+                    if any(b in tn for b in bad_cats) or any(b in rem for b in bad_remarks):
+                        continue
+                    if ".m3u8" not in str(vod.get("vod_play_url") or "").lower():
+                        continue
+                    if any(mc in tn for mc in movie_cats) and "剧" not in tn:
+                        if safe_title not in seen_m and len(movies) < max_per_cat:
+                            seen_m.add(safe_title)
+                            movies.append(safe_title)
+                    elif "剧" in tn:
+                        if safe_title not in seen_t and len(tvs) < max_per_cat:
+                            seen_t.add(safe_title)
+                            tvs.append(safe_title)
+            except Exception:
+                continue
+        if len(movies) >= max_per_cat and len(tvs) >= max_per_cat:
+            break
+    return movies, tvs
+
+def run_fallback_library_update(is_daily_update=True):
+    """TMDB 未配置或不可达时的两级兜底：辅 A（镜像片库）→ 辅 B（豆瓣可播校验 / 采集站）"""
+    print("[*] 🔄 启用自动兜底片库更新（辅 A: 镜像片库 → 辅 B: 豆瓣热榜/采集站）...", flush=True)
+    sync_remote_library_from_mirrors()
+
+    old_movies = set(_flatten_movies(TMDB_CACHE))
+    old_tvs = set(TMDB_CACHE.get("电视剧", []))
+
+    db_movies, db_tvs = fetch_douban_hot_titles(limit=30)
+    if db_movies or db_tvs:
+        print(f"[*] 📡 [豆瓣热榜] 抓取到电影 {len(db_movies)} 部、剧集 {len(db_tvs)} 部，开始入库前可播校验...", flush=True)
+        valid_movies = filter_playable_titles(db_movies, is_movie=True, existing_set=old_movies)
+        valid_tvs = filter_playable_titles(db_tvs, is_movie=False, existing_set=old_tvs)
+        if valid_movies or valid_tvs:
+            _merge_and_save_library(valid_movies, valid_tvs, is_daily_update=True, source_label="豆瓣热榜+可播校验")
+        else:
+            print("[*] ℹ️ [豆瓣热榜] 当前热榜均已在库中或暂无可播新片。", flush=True)
+        return
+
+    print("[*] ⚠️ [豆瓣热榜] 未获取到数据，回退到活跃采集站严格过滤新片...", flush=True)
+    cms_movies, cms_tvs = fetch_cms_recent_titles(max_per_cat=40)
+    new_m = [x for x in cms_movies if x not in old_movies]
+    new_t = [x for x in cms_tvs if x not in old_tvs]
+    if new_m or new_t:
+        _merge_and_save_library(new_m, new_t, is_daily_update=True, source_label="采集站新片")
+    else:
+        print("[*] ℹ️ [采集站新片] 暂无可新增片源，继续保持当前片库。", flush=True)
+
+def build_or_update_library(is_daily_update=False):
     if not TMDB_KEY:
-        print("\n[*] ⚠️ [离线模式] 未配置 TMDB_KEY，系统将依赖本地预置 v7 片库运行。", flush=True)
+        print("\n[*] ⚠️ 未配置 TMDB_KEY，跳过 TMDB 官方接口，直接进入自动兜底更新模式。", flush=True)
+        run_fallback_library_update(is_daily_update=is_daily_update)
         return
 
     today_str = datetime.today().strftime('%Y-%m-%d')
@@ -773,9 +1000,10 @@ def build_or_update_library(is_daily_update=False):
         "电影": [("/discover/movie", {"sort_by": "popularity.desc", "primary_release_date.lte": today_str, "vote_count.gte": 10}, pages_to_fetch)],
         "电视剧": [("/discover/tv", {"sort_by": "popularity.desc", "first_air_date.lte": today_str, "vote_count.gte": 10}, pages_to_fetch)]
     }
-    
+
     temp_movies, temp_tvs = [], []
-    
+    tmdb_failed = False
+
     for cat_name, tasks in scrape_tasks.items():
         seen = set()
         for task in tasks:
@@ -784,55 +1012,33 @@ def build_or_update_library(is_daily_update=False):
                 params = params_base.copy()
                 params['page'] = page
                 items = fetch_tmdb_page_safe(endpoint, params)
-                
+                if not items and page == 1:
+                    print(f"[*] ⚠️ TMDB 首页请求失败 ({endpoint})，中止 TMDB 扫库并准备切换兜底源。", flush=True)
+                    tmdb_failed = True
+                    break
+
                 for item in items:
                     raw_date = str(item.get('release_date') or item.get('first_air_date') or '').strip()
                     if not raw_date or raw_date > today_str: continue
-                        
+
                     title = item.get('title') or item.get('name') or item.get('original_title', '')
-                    safe_title = re.sub(r'[\\/*?:"<>|]', "", title).strip()
-                    
-                    if not re.search(r'[\u4e00-\u9fa5]', safe_title): continue
-                        
+                    safe_title = _sanitize_title(title)
                     if safe_title and safe_title not in seen:
                         seen.add(safe_title)
                         if cat_name == "电影": temp_movies.append(safe_title)
                         else: temp_tvs.append(safe_title)
-                            
-                time.sleep(0.3) 
 
-    if is_daily_update:
-        old_tvs = TMDB_CACHE.get("电视剧", [])
-        TMDB_CACHE["电视剧"] = (temp_tvs + [x for x in old_tvs if x not in temp_tvs])[:10000]
-        
-        old_movies = []
-        for chunk in TMDB_CACHE.get("电影", {}).values(): old_movies.extend(chunk)
-            
-        merged_movies = (temp_movies + [x for x in old_movies if x not in temp_movies])[:10000]
-        
-        new_movie_cache = {}
-        for i in range(0, len(merged_movies), 500):
-            chunk = merged_movies[i:i+500]
-            new_movie_cache[f"[{i+1:04d}-{i+len(chunk):04d}]"] = chunk
-            
-        TMDB_CACHE["电影"] = new_movie_cache
+                time.sleep(0.3)
+            if tmdb_failed:
+                break
+        if tmdb_failed:
+            break
+
+    if temp_movies or temp_tvs:
+        _merge_and_save_library(temp_movies, temp_tvs, is_daily_update=is_daily_update, source_label="TMDB")
     else:
-        TMDB_CACHE["电视剧"] = temp_tvs
-        
-        new_movie_cache = {}
-        for i in range(0, len(temp_movies), 500):
-            chunk = temp_movies[i:i+500]
-            new_movie_cache[f"[{i+1:04d}-{i+len(chunk):04d}]"] = chunk
-            
-        TMDB_CACHE["电影"] = new_movie_cache
-
-    try:
-        with open(MASSIVE_LIB_FILE, 'w', encoding='utf-8') as f: 
-            json.dump(TMDB_CACHE, f, ensure_ascii=False)
-    except Exception:
-        pass
-        
-    print(f"[*] TMDB 数据固化完成！", flush=True)
+        print("[*] ⚠️ TMDB 未获取到有效片单（可能网络不可达或 Key 无效），自动切换兜底更新。", flush=True)
+        run_fallback_library_update(is_daily_update=is_daily_update)
 
 def background_orchestrator():
     global TMDB_CACHE
@@ -858,6 +1064,6 @@ threading.Thread(target=background_orchestrator, daemon=True).start()
 
 if __name__ == '__main__':
     print("="*80, flush=True)
-    print(f" 🌍 Maomao 引擎 V1.0.4 (致命Bug修复版) 启动！")
+    print(f" 🌍 Maomao 引擎 V1.0.5 (TMDB反代+自动兜底版) 启动！")
     print("="*80, flush=True)
     app.run(host='0.0.0.0', port=8080, debug=False)
