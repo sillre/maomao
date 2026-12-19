@@ -22,6 +22,7 @@ import json
 import threading
 import builtins
 import logging
+import xml.sax.saxutils as saxutils
 from datetime import datetime
 from collections import deque
 from flask import Flask, request, Response, redirect, render_template_string, jsonify
@@ -154,33 +155,27 @@ TMDB_DOMAINS = ["https://api.tmdb.org/3", "https://api.themoviedb.org/3"]
 
 # 满血 25 大并发采集源
 MASTER_SOURCES = {
-    "非凡": "http://cj.ffzyapi.com/api.php/provide/vod/",
-    "卧龙": "https://collect.wolongzyw.com/api.php/provide/vod/",
-    "最大": "https://fapi.zuidapi.com/api.php/provide/vod/",
-    "黑木耳": "https://json.heimuer.xyz/api.php/provide/vod/",
-    "无尽": "https://api.wujinapi.me/api.php/provide/vod/",
-    "ikun": "https://ikunzyapi.com/api.php/provide/vod/",
-    "日影": "https://cj.rycjapi.com/api.php/provide/vod/",
-    "FB资源": "https://fbzyapi.com/api.php/provide/vod/",
-    "百度": "https://api.apibdzy.com/api.php/provide/vod/",
-    "量子": "https://cj.lzyapi.com/api.php/provide/vod/",
-    "光速": "https://api.guangsuapi.com/api.php/provide/vod/",
-    "红牛": "https://www.hongniuzy2.com/api.php/provide/vod/",
-    "索尼": "https://suoniapi.com/api.php/provide/vod/",
-    "快车": "https://caiji.kuaichezy.com/api.php/provide/vod/",
-    "天空": "https://m3u8.tiankongapi.com/api.php/provide/vod/",
-    "飞速": "https://www.feisuzyapi.com/api.php/provide/vod/",
-    "闪电": "https://sdzyapi.com/api.php/provide/vod/",
-    "天堂": "https://vip.kuaikan-api.com/api.php/provide/vod/",
+    "量子": "https://cj.lziapi.com/api.php/provide/vod/",
+    "暴风": "https://bfzyapi.com/api.php/provide/vod/",
+    "360": "https://360zy.com/api.php/provide/vod/",
+    "金鹰": "https://jinyingzy.com/api.php/provide/vod/",
     "极速": "https://jszyapi.com/api.php/provide/vod/",
-    "豪华": "https://hhzyapi.com/api.php/provide/vod/",
-    "金鹰": "https://jyzyapi.com/api.php/provide/vod/",
-    "阳光": "https://m3u8.ygzyapi.com/api.php/provide/vod/",
-    "老韩": "https://lhzyapi.com/api.php/provide/vod/",
-    "八戒": "https://cj.bajiecj.com/api.php/provide/vod/",
-    "樱花": "https://m3u8.apiyhzy.com/api.php/provide/vod/"
+    "红牛": "https://www.hongniuzy2.com/api.php/provide/vod/",
+    "电影天堂": "http://caiji.dyttzyapi.com/api.php/provide/vod/",
+    "U酷": "https://api.ukuapi88.com/api.php/provide/vod/",
+    "魔都": "https://www.mdzyapi.com/api.php/provide/vod/",
+    "百度": "https://api.apibdzy.com/api.php/provide/vod/",
+    "非凡": "https://api.ffzyapi.com/api.php/provide/vod/",
+    "虎牙": "https://www.huyaapi.com/api.php/provide/vod/",
+    "360资源": "https://360zyzz.com/api.php/provide/vod/",
+    "量子资源": "https://cj.lzcaiji.com/api.php/provide/vod/",
+    "无尽": "https://api.wujinapi.com/api.php/provide/vod/",
+    "最大": "https://api.zuidapi.com/api.php/provide/vod/",
+    "光速": "https://api.guangsuapi.com/api.php/provide/vod/",
+    "U酷备用": "https://api.ukuapi.com/api.php/provide/vod/",
+    "速播": "https://subocaiji.com/api.php/provide/vod/",
+    "新浪": "https://api.xinlangapi.com/xinlangapi.php/provide/vod/",
 }
-
 TVBOX_CONFIG_HUBS = [
     "https://ghproxy.net/https://raw.githubusercontent.com/gaotianliuyun/gao/master/js.json",
     "https://tvbox.cydian.com"
@@ -198,6 +193,7 @@ PLAY_HISTORY = {}
 PLAY_URL_CACHE = {}  
 TV_SHOW_CACHE = {}   
 TV_SWITCH_STATE = {} 
+MOVIE_SWITCH_STATE = {}
 
 GLOBAL_LOCKS = {}
 GLOBAL_LOCK_MUTEX = threading.Lock()
@@ -242,19 +238,27 @@ def update_history(key, url):
 # ==========================================
 # 🕷️ 模块四：预加载探针与智能打分引擎
 # ==========================================
-def probe_metadata(m3u8_url):
-    """前往源站测算流媒体质量和延迟"""
+def probe_metadata(m3u8_url, is_movie=False):
+    """前往源站测算流媒体质量和延迟（电影强制校验时长防止片花/错配短剧）"""
     try:
-        r = requests.get(m3u8_url, headers={'User-Agent': get_random_ua()}, timeout=2, verify=False)
-        if r.status_code != 200: return (0, 999)
-        lines = r.text.splitlines()
+        r = requests.get(m3u8_url, headers={'User-Agent': get_random_ua()}, timeout=3, verify=False)
+        if r.status_code != 200:
+            return (0, 999)
+        if '#EXTM3U' not in r.text[:400]:
+            return (0, 999)
+        lines = [ln.strip() for ln in r.text.splitlines() if ln.strip()]
         for i, line in enumerate(lines):
             if "RESOLUTION=" in line or "BANDWIDTH=" in line:
-                if i + 1 < len(lines):
-                    next_url = lines[i+1]
-                    if not next_url.startswith('http'): 
-                        next_url = urllib.parse.urljoin(m3u8_url, next_url)
-                    return probe_metadata(next_url)
+                for j in range(i + 1, len(lines)):
+                    if not lines[j].startswith('#'):
+                        next_url = lines[j]
+                        if not next_url.startswith('http'):
+                            next_url = urllib.parse.urljoin(m3u8_url, next_url)
+                        return probe_metadata(next_url, is_movie=is_movie)
+        if is_movie and '#EXT-X-ENDLIST' in r.text:
+            total_dur = sum(float(x) for x in re.findall(r'#EXTINF:([0-9.]+)', r.text))
+            if total_dur < 1200:
+                return (0, 999)
         ts_url = None
         for line in lines:
             if line and not line.startswith('#'):
@@ -262,41 +266,127 @@ def probe_metadata(m3u8_url):
                 break
         if ts_url:
             start_time = time.time()
-            head_req = requests.head(ts_url, headers={'User-Agent': get_random_ua()}, timeout=2, verify=False)
-            elapsed = max(time.time() - start_time, 0.001) 
-            size = int(head_req.headers.get('Content-Length', 0))
-            return (size, elapsed)
-    except Exception: pass
+            try:
+                head_req = requests.head(ts_url, headers={'User-Agent': get_random_ua()}, timeout=2.5, verify=False)
+                elapsed = max(time.time() - start_time, 0.001)
+                size = int(head_req.headers.get('Content-Length', 0) or 0)
+                if head_req.status_code in (200, 206) and size > 0:
+                    return (size, elapsed)
+            except Exception:
+                pass
+            # Fallback for CDNs that block HEAD or omit Content-Length
+            start_time = time.time()
+            get_req = requests.get(
+                ts_url,
+                headers={'User-Agent': get_random_ua(), 'Range': 'bytes=0-65535'},
+                timeout=2.5,
+                verify=False,
+                stream=True,
+            )
+            if get_req.status_code in (200, 206):
+                read_bytes = 0
+                for chunk in get_req.iter_content(chunk_size=16384):
+                    read_bytes += len(chunk)
+                    if read_bytes >= 65536:
+                        break
+                get_req.close()
+                elapsed = max(time.time() - start_time, 0.001)
+                if read_bytes > 0:
+                    return (read_bytes, elapsed)
+    except Exception:
+        pass
     return (0, 999)
 
-def dual_stage_rank(all_data):
-    if not all_data: return []
+
+def dual_stage_rank(all_data, is_movie=False):
+    if not all_data:
+        return []
+
     def get_score(url_str):
-        text = url_str.lower(); score = 10 
-        if '4k' in text or '2160' in text: score += 50
-        elif '2k' in text or '1440' in text: score += 40
-        elif '1080' in text: score += 30
-        if any(x in text for x in ['ts', 'tc', '枪版', '抢先']): score -= 60
+        text = url_str.lower()
+        score = 10
+        if '4k' in text or '2160' in text:
+            score += 50
+        elif '2k' in text or '1440' in text:
+            score += 40
+        elif '1080' in text:
+            score += 30
+        if any(x in text for x in ['ts', 'tc', '枪版', '抢先']):
+            score -= 60
         return score
 
-    for item in all_data: item['score'] = get_score(item['url'])
+    for item in all_data:
+        item['score'] = get_score(item['url'])
     all_data.sort(key=lambda x: x['score'], reverse=True)
-    top_candidates = all_data[:10]
-    
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-        future_to_cand = {executor.submit(probe_metadata, c['url']): c for c in top_candidates}
+    top_candidates = all_data[:16]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as executor:
+        future_to_cand = {executor.submit(probe_metadata, c['url'], is_movie): c for c in top_candidates}
         for future in concurrent.futures.as_completed(future_to_cand):
             cand = future_to_cand[future]
-            size, elapsed = future.result()
-            cand['efficiency'] = (size / 1024 / 1024) / elapsed if elapsed < 999 else 0
-            if cand.get('has_history'): cand['efficiency'] += 10000 
-            
-    top_candidates.sort(key=lambda x: (x['efficiency'], x['score']), reverse=True)
-    return top_candidates + all_data[10:]
+            try:
+                size, elapsed = future.result()
+            except Exception:
+                size, elapsed = (0, 999)
+            cand['efficiency'] = (size / 1024 / 1024) / elapsed if (elapsed < 999 and size > 0) else 0
+
+    alive = [c for c in top_candidates if c.get('efficiency', 0) > 0]
+    if alive:
+        alive.sort(
+            key=lambda x: (1 if x.get('has_history') else 0, x['efficiency'], x['score']),
+            reverse=True,
+        )
+        return alive
+    return top_candidates + all_data[16:]
+
 
 # ==========================================
 # 🚀 模块五：搜索预加载执行逻辑
 # ==========================================
+_MOVIE_REJECT_TYPES = (
+    "国产剧", "欧美剧", "韩剧", "日剧", "港剧", "港台剧", "台剧", "泰剧", "海外剧", "连续剧", "电视剧",
+    "短剧", "爽剧", "反转爽剧", "现代都市", "古装仙侠", "脑洞悬疑", "年代穿越", "女频恋爱",
+    "综艺", "大陆综艺", "港台综艺", "日韩综艺", "欧美综艺",
+    "中国动漫", "国产动漫", "日本动漫", "欧美动漫", "海外动漫", "日韩动漫", "港台动漫",
+    "伦理", "福利",
+)
+
+
+def _norm_title(s):
+    txt = str(s or '').strip()
+    while True:
+        nxt = re.sub(r'[\(\[（【][^()\[\]（）】]*[\)\]）】]\s*$', '', txt).strip()
+        if nxt == txt:
+            break
+        txt = nxt
+    txt = re.sub(
+        r'(?:^|\s+)(?:hd|tc|ts|bd|1080p|4k|2k|720p|国语|中字|双语|粤语|抢先版|未删减版|完整版|高清版)\s*$',
+        '',
+        txt,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r'[\s·•:：\-—_,，.。!！?？\x27"《》【】()（）]+', '', txt.lower())
+
+
+def _is_loose_movie_match(raw_title, clean_name, v_norm, target_norm):
+    if not target_norm or not v_norm.startswith(target_norm) or len(v_norm) > len(target_norm) + 4:
+        return False
+    idx = raw_title.lower().find(clean_name.lower())
+    if idx < 0:
+        return False
+    rem = raw_title[idx + len(clean_name):].strip()
+    if not rem:
+        return True
+    rem_clean = re.sub(r'^[\s\-—:：()（）\[\]【】]+', '', rem)
+    return bool(
+        re.fullmatch(
+            r'(?:\d{1,4}|第?\d+部|HD|TC|TS|BD|1080P|4K|2K|720P|国语|中字|双语|粤语|完整版|未删减版|抢先版|高清版|\s)+',
+            rem_clean,
+            re.IGNORECASE,
+        )
+    )
+
+
 def normalize_ep_name(show_name, raw_name):
     """极其严苛的集数转换器"""
     match = re.search(r'(?:第|E)?(\d+)(?:集|话|期)?', raw_name, re.IGNORECASE)
@@ -304,73 +394,138 @@ def normalize_ep_name(show_name, raw_name):
         return f"{show_name} S01E{int(match.group(1)):02d}.mp4"
     return f"{show_name} {raw_name}.mp4"
 
+
 def prepare_movie_urls(clean_name, cache_key):
     print(f"[*] 🔍 [触发解析] 正在全网检索电影: {clean_name}", flush=True)
+
     def search_api(api_url):
-        # 💡 致命Bug修复点2: 使用 `or []` 彻底防御垃圾接口返回 NoneType
-        try: return requests.get(f"{api_url}?ac=detail&wd={urllib.parse.quote(clean_name)}", timeout=4).json().get('list') or []
-        except Exception: return []
-            
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ACTIVE_SOURCES if ACTIVE_SOURCES else MASTER_SOURCES)) as executor:
-        results = executor.map(search_api, ACTIVE_SOURCES.values() if ACTIVE_SOURCES else MASTER_SOURCES.values())
-        cands = []
+        try:
+            return requests.get(
+                f"{api_url}?ac=detail&wd={urllib.parse.quote(clean_name)}",
+                headers={'User-Agent': get_random_ua()},
+                timeout=5,
+                verify=False,
+            ).json().get('list') or []
+        except Exception:
+            return []
+
+    sources_pool = list(ACTIVE_SOURCES.values() if ACTIVE_SOURCES else MASTER_SOURCES.values())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(sources_pool))) as executor:
+        results = executor.map(search_api, sources_pool)
+        exact_cands = []
+        loose_cands = []
+        seen_urls = set()
         history_url = PLAY_HISTORY.get(f"HIST_{cache_key}")
-        
+        target_norm = _norm_title(clean_name)
+
         for vod_list in results:
             for vod in (vod_list or []):
-                for group in vod.get('vod_play_url', '').split('$$$'):
+                type_name = str(vod.get('type_name') or '')
+                if any(rej in type_name for rej in _MOVIE_REJECT_TYPES):
+                    continue
+                vod_name = str(vod.get('vod_name') or '').strip()
+                v_norm = _norm_title(vod_name)
+                if not v_norm:
+                    continue
+                if v_norm == target_norm:
+                    tier = 2
+                elif _is_loose_movie_match(vod_name, clean_name, v_norm, target_norm):
+                    tier = 1
+                else:
+                    continue
+
+                for group in str(vod.get('vod_play_url') or '').split('$$$'):
+                    valid_eps = []
                     for ep_str in group.split('#'):
                         if '$' in ep_str:
                             ep_title, ep_url = ep_str.split('$', 1)
+                            ep_url = ep_url.strip()
                             if '.m3u8' in ep_url.lower() or '.mp4' in ep_url.lower():
-                                cands.append({
-                                    "url": ep_url, 
-                                    "name": vod.get('vod_name', ''),
-                                    "has_history": (ep_url == history_url)
-                                })
-                                
-    ranked = dual_stage_rank(cands)
-    if ranked: PLAY_URL_CACHE[cache_key] = {'urls': [c['url'] for c in ranked], 'time': time.time()}
+                                valid_eps.append((ep_title.strip(), ep_url))
+                    if not valid_eps or len(valid_eps) > 3:
+                        continue
+                    for _, ep_url in valid_eps:
+                        if ep_url in seen_urls:
+                            continue
+                        seen_urls.add(ep_url)
+                        cand = {
+                            "url": ep_url,
+                            "name": vod_name,
+                            "has_history": (ep_url == history_url),
+                        }
+                        if tier == 2:
+                            exact_cands.append(cand)
+                        else:
+                            loose_cands.append(cand)
+
+    cands = exact_cands if exact_cands else loose_cands
+    ranked = dual_stage_rank(cands, is_movie=True)
+    if ranked:
+        PLAY_URL_CACHE[cache_key] = {'urls': [c['url'] for c in ranked], 'time': time.time()}
     print(f"[*] ✅ [解析完成] 电影 {clean_name} 已排序 {len(ranked)} 条高画质直连！", flush=True)
+
 
 def prepare_tv_urls(clean_name, cache_key):
     print(f"[*] 🔍 [目录预加载] 正在全网检索电视剧: {clean_name}", flush=True)
+
     def search_api(api_url):
-        # 💡 致命Bug修复点2: 使用 `or []` 彻底防御垃圾接口返回 NoneType
-        try: return requests.get(f"{api_url}?ac=detail&wd={urllib.parse.quote(clean_name)}", timeout=5).json().get('list') or []
-        except Exception: return []
-            
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ACTIVE_SOURCES if ACTIVE_SOURCES else MASTER_SOURCES)) as executor:
-        results = executor.map(search_api, ACTIVE_SOURCES.values() if ACTIVE_SOURCES else MASTER_SOURCES.values())
-        cands = []
-        history_url = PLAY_HISTORY.get(f"HIST_{cache_key}") 
-        
+        try:
+            return requests.get(
+                f"{api_url}?ac=detail&wd={urllib.parse.quote(clean_name)}",
+                headers={'User-Agent': get_random_ua()},
+                timeout=5,
+                verify=False,
+            ).json().get('list') or []
+        except Exception:
+            return []
+
+    sources_pool = list(ACTIVE_SOURCES.values() if ACTIVE_SOURCES else MASTER_SOURCES.values())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(sources_pool))) as executor:
+        results = executor.map(search_api, sources_pool)
+        exact_cands = []
+        fallback_cands = []
+        history_url = PLAY_HISTORY.get(f"HIST_{cache_key}")
+        target_norm = _norm_title(clean_name)
+
         for vod_list in results:
             for vod in (vod_list or []):
-                if clean_name.lower() not in vod.get('vod_name', '').lower(): continue
-                for group in vod.get('vod_play_url', '').split('$$$'):
+                vod_name = str(vod.get('vod_name') or '').strip()
+                if clean_name.lower() not in vod_name.lower():
+                    continue
+                v_norm = _norm_title(vod_name)
+                is_exact = bool(target_norm and (v_norm == target_norm or re.match(rf'^{re.escape(target_norm)}(?:第?\d+季|s\d+)?$', v_norm)))
+                for group in str(vod.get('vod_play_url') or '').split('$$$'):
                     ep_dict = {}
                     rep_url = None
                     for ep_str in group.split('#'):
                         if '$' in ep_str:
                             ep_title, ep_url = ep_str.split('$', 1)
+                            ep_url = ep_url.strip()
                             if '.m3u8' in ep_url.lower() or '.mp4' in ep_url.lower():
                                 std_name = normalize_ep_name(clean_name, ep_title)
                                 ep_dict[std_name] = ep_url
-                                if not rep_url: rep_url = ep_url 
-                                
+                                if not rep_url:
+                                    rep_url = ep_url
+
                     if ep_dict and rep_url:
                         is_history = (history_url in ep_dict.values())
-                        cands.append({
-                            "url": rep_url, 
-                            "ep_dict": ep_dict, 
-                            "name": vod.get('vod_name', ''),
-                            "has_history": is_history
-                        })
-                        
-    ranked = dual_stage_rank(cands)
-    if ranked: TV_SHOW_CACHE[cache_key] = {'vods': [c['ep_dict'] for c in ranked], 'time': time.time()}
+                        cand = {
+                            "url": rep_url,
+                            "ep_dict": ep_dict,
+                            "name": vod_name,
+                            "has_history": is_history,
+                        }
+                        if is_exact:
+                            exact_cands.append(cand)
+                        else:
+                            fallback_cands.append(cand)
+
+    cands = exact_cands if exact_cands else fallback_cands
+    ranked = dual_stage_rank(cands, is_movie=False)
+    if ranked:
+        TV_SHOW_CACHE[cache_key] = {'vods': [c['ep_dict'] for c in ranked], 'time': time.time()}
     print(f"[*] ✅ [预加载完成] 剧集 {clean_name} 已筛选出 {len(ranked)} 套优质路线，集数列表已生成！", flush=True)
+
 
 # ==========================================
 # 🗺️ 模块六：WebDAV 挂载服务核心 
@@ -378,9 +533,10 @@ def prepare_tv_urls(clean_name, cache_key):
 def generate_propfind_xml(items):
     xml = ['<?xml version="1.0" encoding="utf-8" ?>', '<D:multistatus xmlns:D="DAV:">']
     for item in items:
-        encoded_path = urllib.parse.quote(item["path"])
+        encoded_path = saxutils.escape(urllib.parse.quote(item["path"]))
+        disp_name = saxutils.escape(str(item["name"]))
         xml.append(f'  <D:response>\n    <D:href>{encoded_path}</D:href>\n    <D:propstat><D:prop>')
-        xml.append(f'      <D:displayname>{item["name"]}</D:displayname>')
+        xml.append(f'      <D:displayname>{disp_name}</D:displayname>')
         if item['is_dir']: 
             xml.append('      <D:resourcetype><D:collection/></D:resourcetype>')
         else: 
@@ -467,9 +623,17 @@ def webdav_handler(path):
                 
             urls = PLAY_URL_CACHE.get(cache_key, {}).get('urls', [])
             if urls:
-                target_index = 1 if '1080p' in file_name else 0
-                target_url = urls[target_index % len(urls)]
-                
+                st = MOVIE_SWITCH_STATE.setdefault(cache_key, {"idx": 0, "last": 0})
+                dt = now - st['last']
+                if 3 < dt <= 45 and len(urls) > 1:
+                    st['idx'] = (st['idx'] + 1) % len(urls)
+                    target_url = urls[st['idx']]
+                else:
+                    base_idx = 1 if ('1080p' in file_name and len(urls) > 1) else 0
+                    st['idx'] = base_idx
+                    target_url = urls[base_idx]
+                st['last'] = now
+
                 update_history(f"HIST_{cache_key}", target_url)
                 print(f"[*] 🎯 [0秒直连] 电影 {file_name} -> 成功透传！", flush=True)
                 resp = redirect(target_url, code=302)
@@ -488,7 +652,7 @@ def webdav_handler(path):
                 st = TV_SWITCH_STATE.setdefault(cache_key, {"idx": 0, "last": 0})
                 duration_since_last = now - st['last']
                 
-                if 3 < duration_since_last <= 14400: 
+                if 3 < duration_since_last <= 45:
                     st['idx'] = (st['idx'] + 1) % len(vods)
                     print(f"\n[*] 🔄 [剧集切源成功] 命中备用线路 Index {st['idx']} ！", flush=True)
                 else: 
